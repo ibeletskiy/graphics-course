@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "tone.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D hdrMap;
+
+void main()
+{
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(pixel, textureSize(hdrMap, 0)))) {
+    return;
+  }
+
+  float value = luminance(texelFetch(hdrMap, pixel, 0).rgb);
+
+  atomicMin(histogram.low, floatBitsToUint(value));
+  atomicMax(histogram.high, floatBitsToUint(value));
+}
