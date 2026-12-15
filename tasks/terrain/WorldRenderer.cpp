@@ -1,4 +1,5 @@
 #include "WorldRenderer.hpp"
+#include "Mipmaps.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -110,18 +111,22 @@ etna::Image WorldRenderer::loadTexture(const char* name, bool srgb)
   int height = 0;
   int channels = 0;
   unsigned char* pixels = stbi_load(path.c_str(), &width, &height, &channels, 4);
+  const auto mipCount = static_cast<uint32_t>(std::log2(std::max(width, height))) + 1;
+  const auto transferUsage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
 
   auto image = etna::get_context().createImage(etna::Image::CreateInfo{
     .extent = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1},
     .name = name,
     .format = srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm,
-    .imageUsage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+    .imageUsage = transferUsage | vk::ImageUsageFlagBits::eSampled,
+    .mipLevels = mipCount,
   });
 
   const auto data = reinterpret_cast<const std::byte*>(pixels);
   const auto size = static_cast<std::size_t>(width) * height * 4;
   transfer.uploadImage(*oneShot, image, 0, 0, {data, size});
   stbi_image_free(pixels);
+  generateMips(image, *oneShot);
 
   return image;
 }
