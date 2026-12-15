@@ -56,7 +56,6 @@ private:
   etna::Buffer indices;
   etna::Image depth;
   std::array<etna::Image, 3> gbuffer;
-  std::array<etna::Image, 3> detailGbuffer;
   std::array<vk::Format, 3> gformats;
   std::array<etna::Image, 2> detailTextures;
   etna::Buffer detailBuffer;
@@ -81,6 +80,7 @@ private:
     glm::mat4 invViewProj{1};
     glm::vec4 strength{0.9f, 1, 0.65f, 1};
     std::array<glm::mat4, 6> boxes;
+    std::array<glm::mat4, 6> boxToClip;
     std::array<glm::vec4, 6> layers;
   } details;
 

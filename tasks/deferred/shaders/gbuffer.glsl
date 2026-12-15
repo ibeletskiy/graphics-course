@@ -7,6 +7,7 @@ vec2 signNotZero(vec2 v)
 
 vec2 packNormal(vec3 n)
 {
+  n = n.xzy;
   n /= abs(n.x) + abs(n.y) + abs(n.z);
   if (n.z < 0.0) {
     n.xy = (1.0 - abs(n.yx)) * signNotZero(n.xy);
@@ -22,7 +23,7 @@ vec3 unpackNormal(vec2 p)
     n.xy = (1.0 - abs(n.yx)) * signNotZero(n.xy);
   }
 
-  return normalize(n);
+  return normalize(n.xzy);
 }
 
 vec3 getPosition(vec2 uv, float depth, mat4 invViewProj)

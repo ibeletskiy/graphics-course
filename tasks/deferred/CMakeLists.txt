@@ -17,5 +17,6 @@ target_add_shaders(deferred
   shaders/rocks.frag
   shaders/fullscreen.vert
   shaders/lighting.frag
+  shaders/details.vert
   shaders/details.frag
 )

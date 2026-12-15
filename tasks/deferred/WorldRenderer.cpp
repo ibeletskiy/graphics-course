@@ -115,11 +115,12 @@ WorldRenderer::WorldRenderer()
   const auto vertexShader = DEFERRED_SHADERS_ROOT "terrain.vert.spv";
   const auto fragmentShader = DEFERRED_SHADERS_ROOT "terrain.frag.spv";
   const auto fullscreenShader = DEFERRED_SHADERS_ROOT "fullscreen.vert.spv";
+  const auto boxShader = DEFERRED_SHADERS_ROOT "details.vert.spv";
   const auto detailShader = DEFERRED_SHADERS_ROOT "details.frag.spv";
   const auto lightingShader = DEFERRED_SHADERS_ROOT "lighting.frag.spv";
   etna::create_program("deferred_terrain", {vertexShader, fragmentShader});
   etna::create_program("deferred_terrain_depth", {vertexShader});
-  etna::create_program("deferred_details", {fullscreenShader, detailShader});
+  etna::create_program("deferred_details", {boxShader, detailShader});
   etna::create_program("deferred_lighting", {fullscreenShader, lightingShader});
 
   auto& ctx = etna::get_context();
@@ -343,7 +344,9 @@ void WorldRenderer::updateDetails()
     glm::mat4 box = glm::translate(glm::mat4(1), position);
     box = glm::rotate(box, i % 2 == 0 ? -0.10f : 0.12f, glm::vec3(0, 1, 0));
 
-    details.boxes[i] = glm::inverse(glm::scale(box, size));
+    box = glm::scale(box, size);
+    details.boxes[i] = glm::inverse(box);
+    details.boxToClip[i] = params.viewProj * box;
     details.layers[i] = glm::vec4(i < 4 ? 0.0f : 1.0f, 0, 0, 0);
   }
 
@@ -368,8 +371,6 @@ void WorldRenderer::allocateResources(glm::uvec2 res)
   for (std::size_t i = 0; i < gbuffer.size(); ++i) {
     gbuffer[i] = ctx.createImage(etna::Image::CreateInfo{
       .extent = {res.x, res.y, 1}, .name = "gbuffer", .format = gformats[i], .imageUsage = usage});
-    detailGbuffer[i] = ctx.createImage(etna::Image::CreateInfo{
-      .extent = {res.x, res.y, 1}, .name = "gbuffer_with_details", .format = gformats[i], .imageUsage = usage});
   }
 }
 
@@ -405,8 +406,23 @@ void WorldRenderer::setupPipelines(vk::Format format)
       .depthTestEnable = true, .depthWriteEnable = false, .depthCompareOp = vk::CompareOp::eEqual, .maxDepthBounds = 1},
     .fragmentShaderOutput = {.colorAttachmentFormats = formats, .depthAttachmentFormat = vk::Format::eD32Sfloat},
   });
+
+  const vk::PipelineColorBlendAttachmentState alphaBlend{
+    .blendEnable = true,
+    .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+    .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+    .colorWriteMask = rgb,
+  };
+  auto roughnessBlend = alphaBlend;
+  roughnessBlend.colorWriteMask = vk::ColorComponentFlagBits::eR;
+
   detailPipeline = manager.createGraphicsPipeline("deferred_details", {
-    .blendingConfig = {.attachments = blends},
+    .rasterizationConfig = {
+      .cullMode = vk::CullModeFlagBits::eFront,
+      .frontFace = vk::FrontFace::eCounterClockwise,
+      .lineWidth = 1.0f,
+    },
+    .blendingConfig = {.attachments = {alphaBlend, alphaBlend, roughnessBlend}},
     .depthConfig = {.depthTestEnable = false, .depthWriteEnable = false},
     .fragmentShaderOutput = {.colorAttachmentFormats = formats},
   });
@@ -476,22 +492,19 @@ void WorldRenderer::drawDetails(vk::CommandBuffer cmd)
   const auto imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
   const auto depthLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal;
   std::vector<etna::Binding> bindings;
-  for (std::uint32_t i = 0; i < gbuffer.size(); ++i) {
-    bindings.emplace_back(i, gbuffer[i].genBinding(screenSampler.get(), imageLayout));
-  }
-  bindings.emplace_back(3, depth.genBinding(screenSampler.get(), depthLayout));
-  bindings.emplace_back(4, detailBuffer.genBinding());
+  bindings.emplace_back(0, depth.genBinding(screenSampler.get(), depthLayout));
+  bindings.emplace_back(1, detailBuffer.genBinding());
 
   const etna::Image::ViewParams layers{.layerCount = 2, .type = vk::ImageViewType::e2DArray};
   for (std::uint32_t i = 0; i < detailTextures.size(); ++i) {
-    bindings.emplace_back(5 + i, detailTextures[i].genBinding(materialSampler.get(), imageLayout, layers));
+    bindings.emplace_back(2 + i, detailTextures[i].genBinding(materialSampler.get(), imageLayout, layers));
   }
   const auto descriptorLayout = etna::get_shader_program("deferred_details").getDescriptorLayoutId(0);
   const auto set = etna::create_descriptor_set(descriptorLayout, cmd, bindings);
 
   std::vector<etna::RenderTargetState::AttachmentParams> attachments;
-  for (auto& target : detailGbuffer) {
-    attachments.push_back({.image = target.get(), .view = target.getView({})});
+  for (auto& target : gbuffer) {
+    attachments.push_back({.image = target.get(), .view = target.getView({}), .loadOp = vk::AttachmentLoadOp::eLoad});
   }
   const vk::Rect2D rect{{0, 0}, {resolution.x, resolution.y}};
   etna::RenderTargetState targets(cmd, rect, attachments, {});
@@ -499,7 +512,7 @@ void WorldRenderer::drawDetails(vk::CommandBuffer cmd)
   const auto layout = detailPipeline.getVkPipelineLayout();
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, detailPipeline.getVkPipeline());
   cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, {set.getVkSet()}, {});
-  cmd.draw(3, 1, 0, 0);
+  cmd.draw(36, static_cast<uint32_t>(details.boxes.size()), 0, 0);
 }
 
 void WorldRenderer::drawLighting(vk::CommandBuffer cmd, vk::Image image, vk::ImageView view)
@@ -507,8 +520,8 @@ void WorldRenderer::drawLighting(vk::CommandBuffer cmd, vk::Image image, vk::Ima
   const auto imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
   const auto depthLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal;
   std::vector<etna::Binding> bindings;
-  for (std::uint32_t i = 0; i < detailGbuffer.size(); ++i) {
-    bindings.emplace_back(i, detailGbuffer[i].genBinding(screenSampler.get(), imageLayout));
+  for (std::uint32_t i = 0; i < gbuffer.size(); ++i) {
+    bindings.emplace_back(i, gbuffer[i].genBinding(screenSampler.get(), imageLayout));
   }
   bindings.emplace_back(3, depth.genBinding(screenSampler.get(), depthLayout));
   const auto descriptorLayout = etna::get_shader_program("deferred_lighting").getDescriptorLayoutId(0);
