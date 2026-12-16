@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "tone.glsl"
+
+layout(local_size_x = 1) in;
+
+layout(std430, binding = 2) buffer Exposure {
+  float value;
+} exposure;
+
+layout(push_constant) uniform Params {
+  float dt;
+} params;
+
+const float KEY = 0.18;
+const float SPEED = 2.0;
+
+void main()
+{
+  float low = log2(uintBitsToFloat(histogram.low));
+  float high = log2(uintBitsToFloat(histogram.high));
+
+  float sum = 0.0;
+  uint count = 0u;
+
+  for (uint i = 0u; i < BIN_COUNT; ++i) {
+    float center = (float(i) + 0.5) / float(BIN_COUNT);
+    sum += mix(low, high, center) * float(histogram.bins[i]);
+    count += histogram.bins[i];
+  }
+
+  float target = KEY / exp2(sum / float(count));
+  float speed = 1.0 - exp(-params.dt * SPEED);
+  exposure.value = exposure.value == 0.0 ? target : mix(exposure.value, target, speed);
+}
