@@ -1,0 +1,106 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D heightmap;
+layout(binding = 1) uniform sampler2D mask;
+
+struct Blade {
+  vec4 base;
+  vec4 shape;
+};
+
+layout(binding = 2, std430) writeonly buffer Blades {
+  Blade blades[];
+};
+
+layout(binding = 3, std430) buffer Draw {
+  uint indexCount;
+  uint instanceCount;
+};
+
+layout(push_constant) uniform Params {
+  mat4 viewProj;
+  vec4 eye;
+  vec4 bands;
+  vec4 terrain;
+  vec4 grass;
+} p;
+
+float random(inout uint state) {
+  state ^= state >> 16;
+  state *= 0x7feb352du;
+  state ^= state >> 15;
+  state *= 0x846ca68bu;
+  state ^= state >> 16;
+  return float(state >> 8) / 16777216.0;
+}
+
+float groundHeight(vec2 uv) {
+  float cells = p.terrain.y;
+  vec2 corner = floor(uv * cells);
+  vec2 f = uv * cells - corner;
+  float stepSize = 1.0 / cells;
+
+  if (f.x + f.y > 1.0) {
+    corner += 1.0;
+    f = 1.0 - f;
+    stepSize = -stepSize;
+  }
+
+  vec2 a = corner / cells;
+  float h0 = max(textureLod(heightmap, a, 0).r, 0.0);
+  float h1 = max(textureLod(heightmap, a + vec2(stepSize, 0), 0).r, 0.0);
+  float h2 = max(textureLod(heightmap, a + vec2(0, stepSize), 0).r, 0.0);
+  return h0 + (h1 - h0) * f.x + (h2 - h0) * f.y;
+}
+
+float grassWeight(float height) {
+  float edge = p.bands.w;
+  vec3 weights = smoothstep(p.bands.xyz - edge, p.bands.xyz + edge, vec3(height));
+  return weights.x * (1.0 - weights.y) * (1.0 - weights.z);
+}
+
+void main() {
+  float radius = p.grass.z;
+  float cellSize = p.grass.w;
+  ivec2 offset = ivec2(gl_GlobalInvocationID.xy) - ivec2(gl_NumWorkGroups.xy * gl_WorkGroupSize.xy / 2u);
+  ivec2 cell = ivec2(floor(p.eye.xz / cellSize)) + offset;
+  uint seed = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ 83492791u;
+  float x = random(seed);
+  float z = random(seed);
+  vec2 pos = (vec2(cell) + vec2(x, z)) * cellSize;
+  vec2 uv = pos / p.terrain.x + 0.5;
+  if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) {
+    return;
+  }
+
+  float ground = groundHeight(uv);
+  vec3 root = vec3(pos.x, ground, pos.y);
+  float dist = distance(root, p.eye.xyz);
+  if (dist >= radius) {
+    return;
+  }
+
+  float height = p.grass.y * mix(0.65, 1.35, random(seed));
+  vec4 clip = p.viewProj * vec4(root + vec3(0, height * 0.5, 0), 1);
+  float margin = 3.0 * height;
+  if (any(greaterThan(abs(clip.xy), vec2(clip.w + margin))) || clip.z < -margin || clip.z > clip.w + margin) {
+    return;
+  }
+
+  float fade = 1.0 - smoothstep(radius * 0.4, radius, dist);
+  float coverage = textureLod(mask, uv * p.terrain.z, 3).r;
+  float chance = p.grass.x * fade * grassWeight(ground) * smoothstep(0.015, 0.3, coverage);
+  if (random(seed) >= chance) {
+    return;
+  }
+
+  float width = mix(0.022, 0.05, random(seed));
+  float angle = 6.2831853 * random(seed);
+  float tint = mix(0.75, 1.25, random(seed));
+  float phase = 6.2831853 * random(seed);
+  uint i = atomicAdd(instanceCount, 1);
+  blades[i].base = vec4(root, height);
+  blades[i].shape = vec4(width, angle, tint, phase);
+}

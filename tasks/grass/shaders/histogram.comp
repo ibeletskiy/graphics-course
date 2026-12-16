@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "tone.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D hdrMap;
+
+void main()
+{
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(pixel, textureSize(hdrMap, 0)))) {
+    return;
+  }
+
+  float low = log2(uintBitsToFloat(histogram.low));
+  float high = log2(uintBitsToFloat(histogram.high));
+
+  float value = log2(luminance(texelFetch(hdrMap, pixel, 0).rgb));
+  float position = (value - low) / max(high - low, MIN_LIGHT);
+  uint index = min(uint(max(position, 0.0) * float(BIN_COUNT)), BIN_COUNT - 1u);
+  atomicAdd(histogram.bins[index], 1u);
+}
